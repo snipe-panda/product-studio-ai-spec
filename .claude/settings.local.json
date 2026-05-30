@@ -1,0 +1,14 @@
+{
+  "permissions": {
+    "allow": [
+      "Bash(pip install *)",
+      "Bash(pip3 install *)",
+      "Bash(streamlit run *)",
+      "Bash(curl -s http://localhost:8501)",
+      "Bash(python3 -m streamlit run /Users/apoorv/Documents/Claude/Projects/product-studio-ai-spec/app.py --server.headless true --server.port 8502)",
+      "Bash(curl -s http://localhost:8502)",
+      "Bash(uv run *)",
+      "Bash(pkill -f \"streamlit run\")"
+    ]
+  }
+}
