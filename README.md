@@ -133,6 +133,19 @@ Upload → single AI call → before/after → download.
   (`?stage=...`), but image bytes and AI results are wiped on a hard browser
   refresh. Options for full persistence: browser `localStorage` via
   `streamlit-js-eval`, or server-side storage keyed by a session UUID.
+- **Model / mannequin / in-use placements (deliberately deferred).** The Place
+  stage currently enforces a hard "no humans, no body parts, no mannequins"
+  rule in both `PLACEMENT_SUGGESTIONS_PROMPT` and `PLACEMENT_GENERATE_PROMPT`.
+  This avoids the reliability cliff of image-edit models with human anatomy
+  (distorted hands, uncanny faces) while keeping outputs portfolio-grade.
+  A future "on-body / in-use" pass would need: (a) a new `placement_type`
+  enum value (`in_use`, `on_body`, `on_mannequin`), (b) prompt guidance to
+  bias toward partial / cropped human elements (a hand from the wrist down,
+  an ear lobe, a wrist) and to soften them slightly so imperfections are
+  less obvious, (c) an explicit "product remains sharp / most preserved
+  element" reinforcement, and (d) a UI affordance for the user to opt in
+  per render (so the default stays safe). Likely also worth gating to the
+  flagship `gpt-image-2` model, which handles humans better than `mini`.
 
 ### 🔜 Phase 2 — Conversational multi-turn flow
 - **Turn 1 — Recognize:** GPT-4o Vision describes the product (type, material,

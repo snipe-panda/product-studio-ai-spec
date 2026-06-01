@@ -7,7 +7,11 @@ import io
 
 from openai import OpenAI
 
-from prompts import STUDIO_ENHANCE_PROMPT, STUDIO_ENHANCE_WITH_CONTEXT_PROMPT
+from prompts import (
+    PLACEMENT_GENERATE_PROMPT,
+    STUDIO_ENHANCE_PROMPT,
+    STUDIO_ENHANCE_WITH_CONTEXT_PROMPT,
+)
 
 _client: OpenAI | None = None
 
@@ -62,6 +66,8 @@ def _format_product_context(ctx: dict) -> str:
         lines.append(f"- Material: {ctx['material']}")
     if ctx.get("primary_color"):
         lines.append(f"- Primary colour: {ctx['primary_color']}")
+    if ctx.get("approximate_dimensions"):
+        lines.append(f"- Approximate real-world size: {ctx['approximate_dimensions']}")
 
     features = ctx.get("distinguishing_features") or []
     if features:
@@ -100,6 +106,42 @@ def enhance_image_with_context(
         prompt = STUDIO_ENHANCE_WITH_CONTEXT_PROMPT.format(
             product_context=context_block,
             user_adjustment=adjustment,
+        )
+
+        file_like = io.BytesIO(image_bytes)
+        file_like.name = "input.png"
+
+        result = _get_client().images.edit(
+            model=model,
+            image=file_like,
+            prompt=prompt,
+            size=size,
+            quality=quality,
+            n=n,
+        )
+        return {"images": [item.b64_json for item in result.data], "prompt": prompt}
+    except Exception as e:
+        return {"error": f"{type(e).__name__}: {e}"}
+
+
+def generate_placement(
+    image_bytes: bytes,
+    scene_prompt: str,
+    product_context: dict,
+    model: str = "gpt-image-1-mini",
+    size: str = "1024x1024",
+    quality: str = "low",
+    n: int = 1,
+) -> dict:
+    """
+    Lifestyle placement (Phase 2 — Turn 3).
+    Renders the product into a chosen scene while preserving the product itself.
+    """
+    try:
+        context_block = _format_product_context(product_context)
+        prompt = PLACEMENT_GENERATE_PROMPT.format(
+            product_context=context_block,
+            scene_prompt=scene_prompt,
         )
 
         file_like = io.BytesIO(image_bytes)

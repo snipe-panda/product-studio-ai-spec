@@ -9,7 +9,7 @@ import json
 
 from openai import OpenAI
 
-from prompts import RECOGNIZE_PRODUCT_PROMPT
+from prompts import PLACEMENT_SUGGESTIONS_PROMPT, RECOGNIZE_PRODUCT_PROMPT
 
 _client: OpenAI | None = None
 
@@ -50,6 +50,55 @@ def recognize_product(image_bytes: bytes, model: str = "gpt-4o") -> dict:
             response_format={"type": "json_object"},
         )
 
+        text = response.choices[0].message.content or ""
+        parsed = json.loads(text)
+        return parsed
+    except json.JSONDecodeError as e:
+        return {"error": f"Model returned invalid JSON: {e}. Raw text: {text[:200]}"}
+    except Exception as e:
+        return {"error": f"{type(e).__name__}: {e}"}
+
+
+def _format_product_context_text(ctx: dict) -> str:
+    """Format the confirmed-context dict into a readable bullet list."""
+    lines = []
+    if ctx.get("product_type"):
+        lines.append(f"- Product: {ctx['product_type']}")
+    if ctx.get("material"):
+        lines.append(f"- Material: {ctx['material']}")
+    if ctx.get("primary_color"):
+        lines.append(f"- Primary colour: {ctx['primary_color']}")
+    if ctx.get("approximate_dimensions"):
+        lines.append(f"- Approximate real-world size: {ctx['approximate_dimensions']}")
+    features = ctx.get("distinguishing_features") or []
+    if features:
+        lines.append("- Distinguishing features:")
+        for f in features:
+            lines.append(f"    • {f}")
+    return "\n".join(lines) if lines else "(no product context provided)"
+
+
+def suggest_placements(product_context: dict, model: str = "gpt-4o") -> dict:
+    """
+    Ask GPT-4o for 4 placement / styling concepts tailored to the product.
+    Text-only call (no image needed) — context comes from the confirmed
+    description from Stage 2.
+
+    Returns:
+        On success: {"placements": [ {label, description, mood_keywords,
+            scene_prompt, color_palette, why_it_works}, ... ]}
+        On failure: {"error": "..."}
+    """
+    text = ""
+    try:
+        prompt = PLACEMENT_SUGGESTIONS_PROMPT.format(
+            product_context=_format_product_context_text(product_context),
+        )
+        response = _get_client().chat.completions.create(
+            model=model,
+            messages=[{"role": "user", "content": prompt}],
+            response_format={"type": "json_object"},
+        )
         text = response.choices[0].message.content or ""
         parsed = json.loads(text)
         return parsed

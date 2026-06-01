@@ -124,6 +124,43 @@ Two modalities orchestrated:
 - **Turn 1:** GPT-4o **vision** — image in, text out (description)
 - **Turns 2–3:** GPT-Image-1 — image in, image out
 
+## Place stage — deliberate "no humans" rule
+
+The Place stage currently forbids humans, body parts, mannequins, and any
+"held / worn / in-use with a person" composition. This is enforced in **two
+places** so it can't be subverted by a creatively-worded scene_prompt:
+
+1. **`PLACEMENT_SUGGESTIONS_PROMPT`** — a hard rule tells GPT-4o never to
+   propose human-containing scenes. The `placement_type` enum has zero values
+   that imply a person (`still_life`, `companion_objects`,
+   `lifestyle_environment`, `texture_play`, `seasonal_thematic`,
+   `editorial_minimal`, `maximalist_styled`).
+2. **`PLACEMENT_GENERATE_PROMPT`** — a defensive "no humans" instruction tells
+   GPT-Image-1 to strip any human element even if one slips through.
+
+**Why this rule exists:** image-edit models are unreliable with human anatomy
+— distorted hands, extra fingers, uncanny faces, mangled ears. For a
+portfolio-grade product app, the cost of one bad render outweighs the upside
+of "held / worn" shots.
+
+**What it deliberately gives up:** the strongest possible category of
+e-commerce hero shot (a hand spraying water on plants; an earring on an ear
+lobe; a watch on a wrist). The companion-objects placement type recovers
+*context* (sprayer + plants) without the *body* (no hand).
+
+**How to add human placements later** if/when reliability is acceptable:
+- Add new `placement_type` values: `in_use`, `on_body`, `on_mannequin`.
+- Add prompt guidance to bias toward **partial / cropped** human elements
+  (hand from the wrist down, ear lobe, wrist) and to **soften** them slightly
+  so any imperfection is less obvious.
+- Reinforce "the product remains the sharpest, most preserved element" in
+  the generation prompt.
+- Add a UI opt-in toggle per render — the default should stay safe.
+- Consider gating to `gpt-image-2` (flagship) only, since `mini` is
+  noticeably worse with anatomy.
+- Build a quick eval set of 10 reference products + manual pass/fail review
+  before exposing the feature.
+
 ## Fallback — model availability
 
 This account has confirmed access to: `gpt-image-1`, `gpt-image-1-mini`,

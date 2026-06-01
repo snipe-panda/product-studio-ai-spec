@@ -15,9 +15,13 @@ from pathlib import Path
 import streamlit as st
 from dotenv import load_dotenv
 
-from image_pipeline import enhance_image, enhance_image_with_context
+from image_pipeline import (
+    enhance_image,
+    enhance_image_with_context,
+    generate_placement,
+)
 from utils import b64_to_pil, pil_to_bytes, resize_image
-from vision import recognize_product
+from vision import recognize_product, suggest_placements
 
 load_dotenv()
 
@@ -37,7 +41,7 @@ st.set_page_config(
 # the stage — though the image bytes and AI results are still lost. True
 # cross-refresh persistence would require localStorage or server-side storage
 # (tracked as a future enhancement).
-STAGES = ["upload", "recognize", "enhance"]
+STAGES = ["upload", "recognize", "enhance", "place"]
 
 if "stage" not in st.session_state:
     # Try to recover the stage from the URL on first load
@@ -56,6 +60,27 @@ def goto(stage: str) -> None:
     st.rerun()
 
 
+def snapshot_gen_params(model: str, quality: str, size: str, n: int) -> None:
+    """
+    Freeze the current sidebar values into session state so an in-flight
+    generation isn't disturbed if the user fiddles with the sidebar. The
+    auto-run blocks read from this snapshot, not the live widgets.
+    """
+    st.session_state["gen_params"] = {
+        "model": model,
+        "quality": quality,
+        "size": size,
+        "n": n,
+    }
+
+
+def clear_generation(*keys: str) -> None:
+    """Clear a result key + the params snapshot so the next run re-snapshots."""
+    for k in keys:
+        st.session_state.pop(k, None)
+    st.session_state.pop("gen_params", None)
+
+
 def reset_all() -> None:
     """Clear everything and return to the upload stage."""
     for key in [
@@ -66,6 +91,10 @@ def reset_all() -> None:
         "product_context",
         "result",
         "adjustment",
+        "placements",
+        "selected_placement_idx",
+        "placement_result",
+        "gen_params",
     ]:
         st.session_state.pop(key, None)
     st.session_state["stage"] = "upload"
@@ -81,7 +110,12 @@ st.caption("Upload an amateur product photo → get a studio-quality listing ima
 # ── Stage indicator ───────────────────────────────────────────────────────────
 def render_stage_pill() -> None:
     current = st.session_state["stage"]
-    labels = {"upload": "Upload", "recognize": "Recognize", "enhance": "Enhance"}
+    labels = {
+        "upload": "Upload",
+        "recognize": "Recognize",
+        "enhance": "Enhance",
+        "place": "Place",
+    }
     parts = []
     for i, s in enumerate(STAGES, start=1):
         marker = "🟢" if s == current else ("⚪" if STAGES.index(s) > STAGES.index(current) else "✅")
@@ -213,6 +247,7 @@ elif st.session_state["stage"] == "recognize":
         st.caption("Correct anything the AI got wrong. These details will guide the enhancement.")
 
         identity = rec.get("identity", {})
+        form = rec.get("form", {})
         surface = rec.get("surface", {})
         detail = rec.get("detail", {})
         meta = rec.get("meta", {})
@@ -220,6 +255,11 @@ elif st.session_state["stage"] == "recognize":
         product_type = st.text_input("Product type", value=identity.get("product_type", ""))
         material = st.text_input("Material", value=surface.get("material_likely", ""))
         primary_color = st.text_input("Primary colour", value=surface.get("primary_color", ""))
+        approximate_dimensions = st.text_input(
+            "Approximate size",
+            value=form.get("approximate_dimensions", ""),
+            help="Real-world size, e.g. 'small, ~28cm tall × 8cm wide'. Used to keep companion objects at believable scale.",
+        )
 
         distinguishing = detail.get("distinguishing_features", [])
         distinguishing_text = st.text_area(
@@ -256,6 +296,7 @@ elif st.session_state["stage"] == "recognize":
                 "product_type": product_type,
                 "material": material,
                 "primary_color": primary_color,
+                "approximate_dimensions": approximate_dimensions,
                 "distinguishing_features": [
                     line.strip() for line in distinguishing_text.splitlines() if line.strip()
                 ],
@@ -264,7 +305,8 @@ elif st.session_state["stage"] == "recognize":
                 ],
             }
             # Force a fresh enhancement on entry to the next stage
-            st.session_state.pop("result", None)
+            clear_generation("result")
+            snapshot_gen_params(model, quality, size, n_variations)
             goto("enhance")
 
 
@@ -288,17 +330,22 @@ elif st.session_state["stage"] == "enhance":
     # Get the current adjustment (may be empty)
     adjustment = st.session_state.get("adjustment", "")
 
-    # Run enhancement once on entry (or when re-triggered)
+    # Run enhancement once on entry (or when re-triggered).
+    # Read params from the snapshot — NOT the live sidebar — so sidebar
+    # changes mid-generation don't restart the call with new params.
     if "result" not in st.session_state:
-        with st.spinner(f"Calling {model} ({quality} quality, n={n_variations})... 15-30s"):
+        if "gen_params" not in st.session_state:
+            snapshot_gen_params(model, quality, size, n_variations)
+        gp = st.session_state["gen_params"]
+        with st.spinner(f"Calling {gp['model']} ({gp['quality']} quality, n={gp['n']})... 15-30s"):
             st.session_state["result"] = enhance_image_with_context(
                 image_bytes=st.session_state["image_bytes"],
                 product_context=ctx,
                 user_adjustment=adjustment,
-                model=model,
-                size=size,
-                quality=quality,
-                n=n_variations,
+                model=gp["model"],
+                size=gp["size"],
+                quality=gp["quality"],
+                n=gp["n"],
             )
 
     result = st.session_state["result"]
@@ -310,13 +357,20 @@ elif st.session_state["stage"] == "enhance":
                 goto("recognize")
         with col_retry:
             if st.button("🔄 Retry enhancement", use_container_width=True):
-                st.session_state.pop("result", None)
+                clear_generation("result")
                 st.rerun()
         st.stop()
 
     # ── Before / after display ───────────────────────────────────────────────
     source_stem = Path(st.session_state.get("source_name", "image")).stem
     images = result["images"]
+
+    used = st.session_state.get("gen_params", {})
+    if used:
+        st.caption(
+            f"Generated with **{used.get('model')}** · quality **{used.get('quality')}** · "
+            f"{used.get('size')} · n={used.get('n')}"
+        )
 
     col_before, col_after = st.columns(2)
     with col_before:
@@ -374,11 +428,184 @@ elif st.session_state["stage"] == "enhance":
         if st.button("← Back", use_container_width=True):
             goto("recognize")
     with col_redo:
-        if st.button("🔄 Re-run", use_container_width=True, help="Re-run with the same adjustment"):
-            st.session_state.pop("result", None)
+        if st.button("🔄 Re-run", use_container_width=True, help="Re-run with the same adjustment, picking up any new sidebar settings"):
+            clear_generation("result")
             st.rerun()
     with col_apply:
         if st.button("✨ Apply adjustment & re-run", type="primary", use_container_width=True):
             st.session_state["adjustment"] = new_adjustment.strip()
-            st.session_state.pop("result", None)
+            clear_generation("result")
+            st.rerun()
+
+    st.divider()
+    if st.button("→ Try placements (lifestyle scenes)", use_container_width=True):
+        # Force fresh suggestions on entry
+        st.session_state.pop("placements", None)
+        st.session_state.pop("selected_placement_idx", None)
+        clear_generation("placement_result")
+        goto("place")
+
+
+# ═══════════════════════════════════════════════════════════════════════════════
+# STAGE 4 — PLACE (lifestyle / scene placement)
+# ═══════════════════════════════════════════════════════════════════════════════
+elif st.session_state["stage"] == "place":
+    st.subheader("④ Pick a lifestyle scene")
+
+    if "image_bytes" not in st.session_state:
+        st.error("No image found — please go back and upload first.")
+        if st.button("← Back to upload"):
+            goto("upload")
+        st.stop()
+
+    ctx = st.session_state.get("product_context", {})
+
+    # ── Step A: ask GPT-4o for 4 tailored placement concepts ─────────────────
+    if "placements" not in st.session_state:
+        with st.spinner("Asking GPT-4o for 4 tailored scene ideas..."):
+            st.session_state["placements"] = suggest_placements(ctx)
+
+    suggestions = st.session_state["placements"]
+    if "error" in suggestions:
+        st.error(f"Couldn't get suggestions: {suggestions['error']}")
+        col_back, col_retry = st.columns(2)
+        with col_back:
+            if st.button("← Back to enhance", use_container_width=True):
+                goto("enhance")
+        with col_retry:
+            if st.button("🔄 Retry suggestions", use_container_width=True):
+                st.session_state.pop("placements", None)
+                st.rerun()
+        st.stop()
+
+    placements = suggestions.get("placements", [])
+    if not placements:
+        st.warning("Model returned no placements. Try again.")
+        if st.button("🔄 Retry"):
+            st.session_state.pop("placements", None)
+            st.rerun()
+        st.stop()
+
+    st.caption("Each scene was tailored to your product. Click **Generate** on the one you like.")
+
+    # ── Step B: 2×2 grid of placement cards ──────────────────────────────────
+    cards_per_row = 2
+    for row_start in range(0, len(placements), cards_per_row):
+        cols = st.columns(cards_per_row)
+        for col_idx, placement in enumerate(placements[row_start:row_start + cards_per_row]):
+            idx = row_start + col_idx
+            with cols[col_idx]:
+                with st.container(border=True):
+                    # Header row: label + type badge
+                    ptype = placement.get("placement_type", "")
+                    type_label = ptype.replace("_", " ").title() if ptype else ""
+                    if type_label:
+                        st.markdown(
+                            f"**{placement.get('label', f'Option {idx + 1}')}** &nbsp; "
+                            f"<span style='font-size:0.75em;padding:2px 8px;border-radius:10px;"
+                            f"background:#eef2ff;color:#3730a3;border:1px solid #c7d2fe;'>"
+                            f"{type_label}</span>",
+                            unsafe_allow_html=True,
+                        )
+                    else:
+                        st.markdown(f"**{placement.get('label', f'Option {idx + 1}')}**")
+
+                    st.caption(placement.get("description", ""))
+
+                    moods = placement.get("mood_keywords", [])
+                    if moods:
+                        st.markdown(" ".join(f"`{m}`" for m in moods))
+
+                    palette = placement.get("color_palette", [])
+                    if palette:
+                        swatches = "".join(
+                            f"<span style='display:inline-block;width:18px;height:18px;border-radius:4px;background:{c};margin-right:4px;border:1px solid #00000020;' title='{c}'></span>"
+                            for c in palette
+                        )
+                        st.markdown(swatches, unsafe_allow_html=True)
+
+                    with st.expander("Why it works / scene prompt"):
+                        if placement.get("why_it_works"):
+                            st.markdown(f"_{placement['why_it_works']}_")
+                        if placement.get("scene_prompt"):
+                            st.caption("Scene prompt sent to the image model:")
+                            st.text(placement["scene_prompt"])
+
+                    if st.button(
+                        "✨ Generate",
+                        key=f"gen_{idx}",
+                        type="primary",
+                        use_container_width=True,
+                    ):
+                        st.session_state["selected_placement_idx"] = idx
+                        clear_generation("placement_result")
+                        snapshot_gen_params(model, quality, size, n_variations)
+                        st.rerun()
+
+    # ── Step C: generate variations for the chosen placement ─────────────────
+    selected_idx = st.session_state.get("selected_placement_idx")
+    if selected_idx is not None and 0 <= selected_idx < len(placements):
+        chosen = placements[selected_idx]
+        st.divider()
+        st.subheader(f"Generating: {chosen.get('label', 'selection')}")
+
+        if "placement_result" not in st.session_state:
+            if "gen_params" not in st.session_state:
+                snapshot_gen_params(model, quality, size, n_variations)
+            gp = st.session_state["gen_params"]
+            with st.spinner(
+                f"Rendering {gp['n']} variation(s) with {gp['model']} ({gp['quality']})... 15-30s"
+            ):
+                st.session_state["placement_result"] = generate_placement(
+                    image_bytes=st.session_state["image_bytes"],
+                    scene_prompt=chosen.get("scene_prompt", ""),
+                    product_context=ctx,
+                    model=gp["model"],
+                    size=gp["size"],
+                    quality=gp["quality"],
+                    n=gp["n"],
+                )
+
+        pres = st.session_state["placement_result"]
+        if "error" in pres:
+            st.error(f"Generation failed: {pres['error']}")
+            if st.button("🔄 Retry generation"):
+                clear_generation("placement_result")
+                st.rerun()
+        else:
+            source_stem = Path(st.session_state.get("source_name", "image")).stem
+            slug = chosen.get("label", "scene").lower().replace(" ", "_").replace("/", "_")
+            images = pres["images"]
+
+            used = st.session_state.get("gen_params", {})
+            if used:
+                st.caption(
+                    f"Generated with **{used.get('model')}** · quality **{used.get('quality')}** · "
+                    f"{used.get('size')} · n={used.get('n')}"
+                )
+
+            grid_cols = st.columns(min(len(images), 2))
+            for i, b64 in enumerate(images):
+                with grid_cols[i % len(grid_cols)]:
+                    st.image(b64_to_pil(b64), use_container_width=True)
+                    st.download_button(
+                        label=f"⬇️ Download v{i + 1}" if len(images) > 1 else "⬇️ Download",
+                        data=base64.b64decode(b64),
+                        file_name=f"{source_stem}_{slug}_v{i + 1}.png",
+                        mime="image/png",
+                        use_container_width=True,
+                        key=f"dl_place_{i}",
+                    )
+
+    # ── Navigation ───────────────────────────────────────────────────────────
+    st.divider()
+    col_back, col_refresh = st.columns(2)
+    with col_back:
+        if st.button("← Back to enhance", use_container_width=True):
+            goto("enhance")
+    with col_refresh:
+        if st.button("🔄 New suggestions", use_container_width=True, help="Ask GPT-4o for a fresh batch of scene ideas"):
+            st.session_state.pop("placements", None)
+            st.session_state.pop("selected_placement_idx", None)
+            clear_generation("placement_result")
             st.rerun()
