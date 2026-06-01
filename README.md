@@ -128,6 +128,12 @@ secrets — no code changes needed.
 ### ✅ Phase 1 — One-shot enhancer (this version)
 Upload → single AI call → before/after → download.
 
+### 🛠️ Future enhancements
+- **True cross-refresh persistence.** Stage is mirrored to the URL today
+  (`?stage=...`), but image bytes and AI results are wiped on a hard browser
+  refresh. Options for full persistence: browser `localStorage` via
+  `streamlit-js-eval`, or server-side storage keyed by a session UUID.
+
 ### 🔜 Phase 2 — Conversational multi-turn flow
 - **Turn 1 — Recognize:** GPT-4o Vision describes the product (type, material,
   colour, features); user confirms or corrects
